@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">ResQ AI</string>
+    <string name="app_subtitle">Agentic Disaster Assessment &amp; Response</string>
+    <string name="ai_decision_support_notice">AI-Generated Decision Support — Not Verified Emergency Instructions. Confirm with incident command before field dispatch.</string>
+    <string name="firebase_declined_notice">Firebase AI Logic is not enabled. Multi-agent synthesis uses on-device ML Kit vision, pixel heuristics, and clearly labeled sample decision-support templates. Enable Firebase to connect live Gemini reasoning.</string>
+    <string name="demo_data_badge">DEMO SCENARIO DATA</string>
+    <string name="live_analysis_badge">ON-DEVICE ANALYSIS</string>
+    <string name="gps_unavailable_badge">NO EXIF GPS METADATA</string>
+</resources>

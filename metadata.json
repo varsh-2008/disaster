@@ -1,0 +1,6 @@
+{
+  "name": "ResQ AI",
+  "description": "Agentic Disaster Assessment and Emergency Response System with computer vision detection, interactive Leaflet mapping, before/after comparison, and multi-agent rescue planning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

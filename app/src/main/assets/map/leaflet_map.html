@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https://unpkg.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org data: blob:; style-src 'self' 'unsafe-inline' https://unpkg.com; script-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' https://tile.openstreetmap.org https://*.tile.openstreetmap.org data: blob:;" />
+  <title>ResQ AI Tactical Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <style>
+    html, body, #map {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #060B14;
+      color: #F1F5F9;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+    }
+    .leaflet-container {
+      background: #060B14;
+    }
+    .leaflet-tile-pane {
+      filter: brightness(0.76) invert(1) contrast(1.15) hue-rotate(195deg) saturate(0.55);
+    }
+    .leaflet-popup-content-wrapper, .leaflet-popup-tip {
+      background: #111C30;
+      color: #F1F5F9;
+      border: 1px solid #243656;
+      border-radius: 10px;
+    }
+    #offline-banner {
+      display: none;
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      z-index: 999;
+      background: rgba(17, 28, 48, 0.92);
+      border: 1px solid #243656;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12px;
+      color: #94A3B8;
+    }
+    #fallback-canvas {
+      display: none;
+      width: 100%;
+      height: 100%;
+      position: relative;
+      background: radial-gradient(circle at center, #0F1D36 0%, #060B14 100%);
+    }
+  </style>
+</head>
+<body>
+  <div id="offline-banner"></div>
+  <div id="map"></div>
+  <div id="fallback-canvas"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script>
+    (function () {
+      var map = null;
+      var layers = {
+        zones: null,
+        roads: null,
+        facilities: null,
+        incidents: null
+      };
+      var latestPayload = null;
+
+      function severityColor(sev) {
+        switch ((sev || '').toUpperCase()) {
+          case 'CRITICAL': return '#FF3B5C';
+          case 'HIGH': return '#FF9100';
+          case 'MODERATE': return '#3B82F6';
+          default: return '#10B981';
+        }
+      }
+
+      function buildPopupNode(title, badge, details) {
+        var wrap = document.createElement('div');
+        wrap.style.minWidth = '180px';
+
+        var b = document.createElement('div');
+        b.style.fontSize = '10px';
+        b.style.fontWeight = '700';
+        b.style.color = '#00E5FF';
+        b.style.marginBottom = '4px';
+        b.textContent = badge;
+        wrap.appendChild(b);
+
+        var t = document.createElement('div');
+        t.style.fontSize = '13px';
+        t.style.fontWeight = '700';
+        t.style.marginBottom = '4px';
+        t.textContent = title;
+        wrap.appendChild(t);
+
+        var d = document.createElement('div');
+        d.style.fontSize = '12px';
+        d.style.color = '#CBD5E1';
+        d.textContent = details;
+        wrap.appendChild(d);
+        return wrap;
+      }
+
+      function initLeaflet() {
+        if (typeof L === 'undefined') {
+          showFallbackMode('Leaflet CDN unavailable offline — showing local tactical coordinate grid.');
+          return;
+        }
+        map = L.map('map', { zoomControl: false, attributionControl: true }).setView([32.7820, -79.9360], 14);
+        var tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; OpenStreetMap contributors'
+        });
+        tileLayer.on('tileerror', function () {
+          var banner = document.getElementById('offline-banner');
+          banner.style.display = 'block';
+          banner.textContent = 'OpenStreetMap tiles unavailable (offline or restricted network). Interactive markers & zones remain active.';
+        });
+        tileLayer.addTo(map);
+
+        layers.zones = L.layerGroup().addTo(map);
+        layers.roads = L.layerGroup().addTo(map);
+        layers.facilities = L.layerGroup().addTo(map);
+        layers.incidents = L.layerGroup().addTo(map);
+      }
+
+      function showFallbackMode(msg) {
+        document.getElementById('map').style.display = 'none';
+        var banner = document.getElementById('offline-banner');
+        banner.style.display = 'block';
+        banner.textContent = msg;
+        var canvas = document.getElementById('fallback-canvas');
+        canvas.style.display = 'block';
+        renderFallbackMarkers();
+      }
+
+      function renderFallbackMarkers() {
+        var canvas = document.getElementById('fallback-canvas');
+        if (!canvas || !latestPayload) return;
+        while (canvas.firstChild) canvas.removeChild(canvas.firstChild);
+
+        var allPoints = [];
+        (latestPayload.incidents || []).forEach(function (item) { allPoints.push(item); });
+        (latestPayload.facilities || []).forEach(function (item) { allPoints.push(item); });
+        if (allPoints.length === 0) return;
+
+        var minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+        allPoints.forEach(function (p) {
+          if (p.lat < minLat) minLat = p.lat;
+          if (p.lat > maxLat) maxLat = p.lat;
+          if (p.lon < minLon) minLon = p.lon;
+          if (p.lon > maxLon) maxLon = p.lon;
+        });
+        var latSpan = Math.max(0.015, maxLat - minLat);
+        var lonSpan = Math.max(0.015, maxLon - minLon);
+
+        function plotDot(item, color, labelPrefix) {
+          var xPct = 15 + ((item.lon - minLon) / lonSpan) * 70;
+          var yPct = 80 - ((item.lat - minLat) / latSpan) * 60;
+          var btn = document.createElement('button');
+          btn.style.position = 'absolute';
+          btn.style.left = xPct + '%';
+          btn.style.top = yPct + '%';
+          btn.style.transform = 'translate(-50%, -50%)';
+          btn.style.background = color;
+          btn.style.color = '#060B14';
+          btn.style.border = '2px solid #F1F5F9';
+          btn.style.borderRadius = '16px';
+          btn.style.padding = '4px 8px';
+          btn.style.fontSize = '11px';
+          btn.style.fontWeight = '700';
+          btn.style.cursor = 'pointer';
+          btn.textContent = labelPrefix + item.title;
+          btn.addEventListener('click', function () {
+            if (window.ResQMapBridge && window.ResQMapBridge.onMarkerSelected) {
+              window.ResQMapBridge.onMarkerSelected(String(item.id));
+            }
+          });
+          canvas.appendChild(btn);
+        }
+
+        if (latestPayload.showFacilities) {
+          (latestPayload.facilities || []).forEach(function (f) { plotDot(f, '#10B981', 'HUB: '); });
+        }
+        if (latestPayload.showIncidents) {
+          (latestPayload.incidents || []).forEach(function (inc) { plotDot(inc, severityColor(inc.severity), inc.priority + ': '); });
+        }
+      }
+
+      window.updateMapData = function (jsonString) {
+        try {
+          latestPayload = JSON.parse(jsonString);
+        } catch (e) {
+          return;
+        }
+        if (!map) {
+          renderFallbackMarkers();
+          return;
+        }
+
+        layers.zones.clearLayers();
+        layers.roads.clearLayers();
+        layers.facilities.clearLayers();
+        layers.incidents.clearLayers();
+
+        var bounds = [];
+
+        if (latestPayload.showZones) {
+          (latestPayload.zones || []).forEach(function (z) {
+            var color = severityColor(z.severity);
+            var circle = L.circle([z.lat, z.lon], {
+              color: color,
+              fillColor: color,
+              fillOpacity: 0.22,
+              weight: 2,
+              radius: z.radiusMeters || 300
+            });
+            circle.bindPopup(buildPopupNode(z.name, z.severity + ' ZONE', z.summary));
+            circle.on('click', function () {
+              if (window.ResQMapBridge) window.ResQMapBridge.onMarkerSelected(String(z.id));
+            });
+            circle.addTo(layers.zones);
+            bounds.push([z.lat, z.lon]);
+          });
+        }
+
+        if (latestPayload.showRoads) {
+          (latestPayload.roads || []).forEach(function (r) {
+            if (!r.points || r.points.length < 2) return;
+            var poly = L.polyline(r.points, {
+              color: '#FF3B5C',
+              weight: 5,
+              dashArray: '8, 6',
+              opacity: 0.9
+            });
+            poly.bindPopup(buildPopupNode(r.roadName, 'BLOCKED CORRIDOR', r.reason));
+            poly.on('click', function () {
+              if (window.ResQMapBridge) window.ResQMapBridge.onMarkerSelected(String(r.id));
+            });
+            poly.addTo(layers.roads);
+          });
+        }
+
+        if (latestPayload.showFacilities) {
+          (latestPayload.facilities || []).forEach(function (f) {
+            var marker = L.circleMarker([f.lat, f.lon], {
+              radius: 8,
+              color: '#060B14',
+              weight: 2,
+              fillColor: '#10B981',
+              fillOpacity: 0.95
+            });
+            marker.bindPopup(buildPopupNode(f.title, f.facilityType, f.capacityNote));
+            marker.on('click', function () {
+              if (window.ResQMapBridge) window.ResQMapBridge.onMarkerSelected(String(f.id));
+            });
+            marker.addTo(layers.facilities);
+            bounds.push([f.lat, f.lon]);
+          });
+        }
+
+        if (latestPayload.showIncidents) {
+          (latestPayload.incidents || []).forEach(function (inc) {
+            var c = severityColor(inc.severity);
+            var marker = L.circleMarker([inc.lat, inc.lon], {
+              radius: 10,
+              color: '#00E5FF',
+              weight: 2.5,
+              fillColor: c,
+              fillOpacity: 0.95
+            });
+            marker.bindPopup(buildPopupNode(inc.title, inc.priority + ' • ' + inc.severity, inc.summary));
+            marker.on('click', function () {
+              if (window.ResQMapBridge) window.ResQMapBridge.onMarkerSelected(String(inc.id));
+            });
+            marker.addTo(layers.incidents);
+            bounds.push([inc.lat, inc.lon]);
+          });
+        }
+
+        if (bounds.length > 0 && latestPayload.recenter) {
+          map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 });
+        }
+      };
+
+      window.mapZoomIn = function () { if (map) map.zoomIn(); };
+      window.mapZoomOut = function () { if (map) map.zoomOut(); };
+      window.mapRecenter = function () {
+        if (latestPayload) {
+          latestPayload.recenter = true;
+          window.updateMapData(JSON.stringify(latestPayload));
+        }
+      };
+
+      initLeaflet();
+    })();
+  </script>
+</body>
+</html>
